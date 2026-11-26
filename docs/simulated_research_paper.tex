@@ -1,0 +1,50 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\title{Literature-Grounded Autonomous Scientific Discovery: An Exploratory Molecular Toxicity Experiment}
+\author{DSML Internship Project 1\\Zaalima Development Pvt. Ltd.}
+\date{26 November 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+We demonstrate a bounded AI research prototype integrating verified literature retrieval, Milvus vector storage, LangChain orchestration, multimodal ingestion, restricted Docker execution and reinforcement learning feedback. A Tox21 experiment evaluates molecular descriptors for SR-p53 assay activity. Logistic regression trained on 5951 molecules achieved AUROC 0.6881 on 708 scaffold-separated holdout molecules, compared with baseline 0.5000. Average precision increased from 0.0847 to 0.1437. The 95\% scaffold-bootstrap interval for AUROC was 0.5920--0.7818. Automatic experiment selection reproduced the same results. A separate paper holdout pilot scored 25\%, highlighting limitations in broader scientific reasoning.
+\end{abstract}
+\section{Introduction}
+Research automation requires traceable evidence, hypothesis formulation, controlled experimentation and statistical evaluation. This study demonstrates the integration of those capabilities rather than claiming general autonomous scientific discovery.
+\section{System design}
+The prototype retrieves scientific literature through arXiv, PubMed and Crossref. Provider-backed review verification restricts hypothesis evidence. Milvus Lite provides persistent vector retrieval, and LangChain connects the Literature Reviewer, Hypothesis Generator and Code Executor. Gemini assists text and vision analysis and code revision. A contextual bandit learns revision strategies from execution feedback. Generated code runs in restricted Docker containers. The experiment router selects a supported scientific study when the topic and verified evidence match predefined criteria.
+\section{Hypothesis}
+Motivated by MolToxPred \cite{moltoxpred}, we test whether molecular descriptors improve SR-p53 assay activity prediction relative to a constant-probability baseline. The experiment is narrower than the generated literature hypothesis about stacked models and does not replicate MolToxPred.
+\section{Materials and methods}
+\subsection{Dataset and descriptors}
+Tox21 \cite{tox21} contained 7,831 molecular records, with 6,774 labeled for SR-p53. Invalid structures and conflicting canonical labels were excluded and canonical structures deduplicated, yielding 6,659 unique valid molecules. Eight RDKit descriptors were used: molecular weight, LogP, topological polar surface area, hydrogen-bond donors and acceptors, rotatable bonds, ring count and fraction of sp3 carbon atoms.
+\subsection{Experimental design}
+A scaffold-group split with seed 42 allocated 5951 molecules to training (359 active) and 708 to holdout (60 active), with 0 scaffold overlap. Acyclic molecules were grouped together. Logistic regression used 150 epochs, training-only feature scaling and L2 regularization. Training and prediction occurred inside Docker; holdout labels remained on the host. The constant baseline used training positive prevalence. AUROC and average precision were evaluated on holdout data. Uncertainty in AUROC was estimated with 300 valid scaffold-bootstrap replicates.
+\section{Results}
+\begin{table}[ht]
+\centering
+\begin{tabular}{lrr}
+\toprule
+Metric & Baseline & Model \\
+\midrule
+AUROC & 0.5000 & 0.6881 \\
+Average precision & 0.0847 & 0.1437 \\
+\bottomrule
+\end{tabular}
+\caption{Holdout molecular prediction results.}
+\end{table}
+The 95\% bootstrap interval for AUROC was 0.5920--0.7818. The model showed moderate discrimination and improved average precision relative to the constant baseline. The automatically routed experiment reproduced these results using the same dataset, split and model; this is not independent replication.
+\section{System evaluation}
+The regression suite recorded 285 passing tests, 45 passing subtests and zero failures. Separate live demonstrations exercised the Milvus backend and the experiment router. An isolated paper pilot used one support paper and two withheld papers with zero DOI overlap. Gemini-assisted grading produced 3 of 12 points (25\%). The initial pilot included a timeout and a mismatch between molecular and clinical toxicity domains.
+\section{Discussion and limitations}
+The findings support the narrow hypothesis that these molecular descriptors carry predictive information for SR-p53 activity. They do not establish clinical toxicity, causality or validation of stacked models. The study is limited to a single assay, one scaffold split, one simple baseline and one model. Stronger baselines and external validation are needed. The experiment router supports a predefined domain. The paper benchmark is small, uses LLM grading and does not independently establish human authorship. Continuous scheduled ingestion, full API cost accounting and multi-day memory evaluation remain future work.
+\section{Conclusion}
+The prototype integrates verified literature retrieval, multi-agent orchestration, restricted experimentation and statistical evaluation. The molecular study provides preliminary reproducible evidence, while the paper pilot identifies substantial room for improvement.
+\section*{Data and code availability}
+Tox21 is distributed through DeepChem. Source code and evidence are available at \url{https://github.com/maheshgrandhi22/ASD-Agent-Scientific-Discovery}. This is a simulated internship paper reporting actual prototype experiments, not a peer-reviewed publication.
+\begin{thebibliography}{9}
+\bibitem{moltoxpred} Setiya, A., Jani, V., Sonavane, U., and Joshi, R. MolToxPred: small molecule toxicity prediction using machine learning approach. 2024. \url{https://doi.org/10.1039/D3RA07322J}.
+\bibitem{tox21} Tox21 dataset, distributed through DeepChem. \url{https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/tox21.csv.gz}.
+\end{thebibliography}
+\end{document}

@@ -1,9 +1,11 @@
-﻿import base64
+import base64
 import mimetypes
 import os
 from pathlib import Path
 
 import requests
+import time
+from src.agent.execution_usage import record_api_call
 
 
 class GeminiClient:
@@ -67,21 +69,30 @@ class GeminiClient:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("Prompt cannot be empty.")
 
-        response = requests.post(
-            self.ENDPOINT,
-            headers={
-                "Content-Type": "application/json",
-                "x-goog-api-key": self.api_key,
-            },
-            json={
-                "model": self.model,
-                "input": prompt,
-            },
-            timeout=self.timeout,
-        )
+        started = time.perf_counter()
+        data = None
+        status = "failed"
+        try:
+            response = requests.post(
+                self.ENDPOINT,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": self.api_key,
+                },
+                json={
+                    "model": self.model,
+                    "input": prompt,
+                },
+                timeout=self.timeout,
+            )
 
-        response.raise_for_status()
-        return self._extract_text(response.json())
+            response.raise_for_status()
+            data = response.json()
+            result = self._extract_text(data)
+            status = "success"
+            return result
+        finally:
+            record_api_call(self.model, 'text', data, time.perf_counter() - started, status)
 
     def analyze_image(self, image_path, prompt):
         """Analyze a local image using Gemini's multimodal input."""
@@ -117,28 +128,37 @@ class GeminiClient:
             image_bytes
         ).decode("utf-8")
 
-        response = requests.post(
-            self.ENDPOINT,
-            headers={
-                "Content-Type": "application/json",
-                "x-goog-api-key": self.api_key,
-            },
-            json={
-                "model": self.model,
-                "input": [
-                    {
-                        "type": "text",
-                        "text": prompt,
-                    },
-                    {
-                        "type": "image",
-                        "data": image_base64,
-                        "mime_type": mime_type,
-                    },
-                ],
-            },
-            timeout=self.timeout,
-        )
+        started = time.perf_counter()
+        data = None
+        status = "failed"
+        try:
+            response = requests.post(
+                self.ENDPOINT,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": self.api_key,
+                },
+                json={
+                    "model": self.model,
+                    "input": [
+                        {
+                            "type": "text",
+                            "text": prompt,
+                        },
+                        {
+                            "type": "image",
+                            "data": image_base64,
+                            "mime_type": mime_type,
+                        },
+                    ],
+                },
+                timeout=self.timeout,
+            )
 
-        response.raise_for_status()
-        return self._extract_text(response.json())
+            response.raise_for_status()
+            data = response.json()
+            result = self._extract_text(data)
+            status = "success"
+            return result
+        finally:
+            record_api_call(self.model, 'image', data, time.perf_counter() - started, status)

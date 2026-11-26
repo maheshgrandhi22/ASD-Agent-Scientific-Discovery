@@ -1,4 +1,4 @@
-﻿import unittest
+import unittest
 from unittest.mock import patch
 
 from input_validator import validate_research_question
@@ -51,7 +51,30 @@ class TestResearchQuestionValidator(unittest.TestCase):
             )
 
         self.assertTrue(result)
-        mock_search.assert_called_once()
+
+        # Hybrid retrieval performs baseline, correction, and
+        # independent-evaluation searches through the ArXiv retriever.
+        self.assertEqual(mock_search.call_count, 3)
+
+        calls = mock_search.call_args_list
+
+        # The focused baseline must include prediction and performance terms.
+        baseline_expression = calls[0].kwargs["search_expression"]
+        self.assertIn('all:"ai"', baseline_expression)
+        self.assertIn('all:"drug"', baseline_expression)
+        self.assertIn('all:"discovery"', baseline_expression)
+        self.assertNotIn('all:"predictive performance"', baseline_expression)
+
+        # Both hybrid branches must provide explicit search expressions.
+        expressions = [
+            call.kwargs["search_expression"]
+            for call in calls[1:]
+        ]
+
+        self.assertEqual(len(expressions), 2)
+        self.assertTrue(all(expression.strip() for expression in expressions))
+        self.assertIn('all:"optimization"', expressions[0])
+        self.assertIn('all:"validation"', expressions[1])
 
 
 if __name__ == "__main__":

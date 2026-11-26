@@ -1,5 +1,6 @@
 
 import requests
+from src.agent.research_reliability import unique_publications, workflow_outcome
 import time
 from pathlib import Path
 
@@ -100,7 +101,7 @@ class ScientificDiscoveryAgent:
             "api_cost_status": "not_available",
         }
 
-    def run(self, research_question, pdf_paths=None, dataset=None):
+    def run(self, research_question, pdf_paths=None, dataset=None, *, recovery=None):
         """Run the scientific discovery workflow."""
         workflow_started_at = time.perf_counter()
         valid, message = validate_research_question(research_question)
@@ -108,6 +109,9 @@ class ScientificDiscoveryAgent:
         if not valid:
             print(f"Invalid research question: {message}")
             return False
+
+        if recovery is not None and pdf_paths:
+            raise ValueError("Checkpoint recovery does not support temporary PDF uploads.")
 
         holdout_evaluation = self.holdout_evaluator.evaluate(
             dataset if dataset is not None else []
@@ -283,6 +287,7 @@ class ScientificDiscoveryAgent:
                     },
                 }
 
+                insufficient_result["workflow_status"] = "insufficient_evidence"
                 insufficient_result["execution_metrics"] = self._build_execution_metrics(workflow_started_at)
                 try:
                     output_path = self.result_exporter.export_json(
@@ -294,6 +299,7 @@ class ScientificDiscoveryAgent:
                     )
                 except (OSError, TypeError, ValueError) as error:
                     print(f"Research result export failed: {error}")
+                    return False
 
                 print("\nResearch workflow completed.")
                 return True
@@ -349,6 +355,8 @@ class ScientificDiscoveryAgent:
                 ),
             }
 
+            verified_papers = unique_publications(verified_papers)
+            publication_verification["unique_verified_retrieval_count"] = len(verified_papers)
             if not verified_papers:
                 print(
                     "No papers met the configured Crossref peer-review evidence "
@@ -433,6 +441,7 @@ class ScientificDiscoveryAgent:
                         "papers_retrieved": 0,
                     },
                 }
+                insufficient_result["workflow_status"] = "insufficient_evidence"
                 insufficient_result["execution_metrics"] = self._build_execution_metrics(workflow_started_at)
                 try:
                     output_path = self.result_exporter.export_json(
@@ -444,6 +453,7 @@ class ScientificDiscoveryAgent:
                     )
                 except (OSError, TypeError, ValueError) as error:
                     print(f"Research result export failed: {error}")
+                    return False
                 print("\nResearch workflow completed.")
                 return True
 
@@ -459,9 +469,21 @@ class ScientificDiscoveryAgent:
 
             try:
                 if self.vector_store is None:
-                    self.vector_store = ScientificVectorStore(
-                    publication_verifier=self.publication_verifier
-                )
+                    import os
+                    backend = os.getenv("ASD_VECTOR_BACKEND", "chroma").lower()
+                    if backend == "milvus":
+                        from src.agent.milvus_vector_store import MilvusScientificVectorStore
+                        self.vector_store = MilvusScientificVectorStore(
+                            publication_verifier=self.publication_verifier
+                        )
+                        print("Vector database backend: Milvus Lite")
+                    elif backend == "chroma":
+                        self.vector_store = ScientificVectorStore(
+                            publication_verifier=self.publication_verifier
+                        )
+                        print("Vector database backend: ChromaDB")
+                    else:
+                        raise ValueError(f"Unsupported vector backend: {backend}")
 
                 stored_count = self.vector_store.add_papers(verified_papers)
 
@@ -470,20 +492,33 @@ class ScientificDiscoveryAgent:
                     f"{stored_count}"
                 )
 
-                retrieved_evidence = self.vector_store.search(
+                retrieved_candidates = self.vector_store.search(
                     research_question,
                     n_results=3,
                 )
-                retrieved_evidence = [
-                    paper for paper in retrieved_evidence
-                    if PublicationVerifier.is_verified_record(paper)
-                ]
+
+                # Reverify vector-store candidates with the configured provider.
+                # Stored verification metadata alone is not sufficient.
+                retrieved_evidence = []
+
+                for paper in retrieved_candidates:
+                    verification = self.publication_verifier.verify(paper)
+
+                    if (
+                        isinstance(verification, dict)
+                        and verification.get("verified") is True
+                        and PublicationVerifier.is_verified_record(
+                            verification.get("paper")
+                        )
+                    ):
+                        retrieved_evidence.append(verification["paper"])
 
                 print(
                     "Relevant papers retrieved from vector store: "
                     f"{len(retrieved_evidence)}"
                 )
 
+                retrieved_evidence = unique_publications(retrieved_evidence)
                 if retrieved_evidence:
                     evidence_retrieval = {
                         "method": "vector_store",
@@ -519,101 +554,179 @@ class ScientificDiscoveryAgent:
 
             # Prefer semantically retrieved evidence when available.
             # Record when the workflow falls back to the original papers.
-            review_papers = retrieved_evidence or verified_papers
+            review_papers = unique_publications(retrieved_evidence or verified_papers)
+            publication_verification["unique_verified_review_count"] = len(review_papers)
 
-            review = self.literature_reviewer.review(
-                research_question,
-                max_results=3,
-                papers=review_papers,
-            )
-            analyzed = review["_analyzed_papers"]
+            from langchain_core.runnables import RunnableLambda
 
-            print("\n=== Literature Reviewer ===")
-            print(f"Papers reviewed: {review['paper_count']}")
+            def review_stage(state):
+                review = self.literature_reviewer.review(
+                    research_question,
+                    max_results=3,
+                    papers=review_papers,
+                )
+                analyzed = review["_analyzed_papers"]
 
-            print("\n=== Analyzed Research Findings ===")
-            for index, paper in enumerate(analyzed, start=1):
-                print(f"\n{index}. {paper.get('title', 'Untitled')}")
-                print(
-                    "   Relevance score: "
-                    f"{paper.get('relevance_score', 0)}%"
+                print("\n=== Literature Reviewer ===")
+                print(f"Papers reviewed: {review['paper_count']}")
+
+                print("\n=== Analyzed Research Findings ===")
+                for index, paper in enumerate(analyzed, start=1):
+                    print(f"\n{index}. {paper.get('title', 'Untitled')}")
+                    print(
+                        "   Relevance score: "
+                        f"{paper.get('relevance_score', 0)}%"
+                    )
+
+                    authors = paper.get("authors", [])
+                    if isinstance(authors, list):
+                        authors_text = ", ".join(
+                            str(author) for author in authors
+                        )
+                    else:
+                        authors_text = str(authors or "")
+
+                    print(f"   Authors: {authors_text}")
+                    print(f"   Published: {paper.get('published', '')}")
+                    print(f"   URL: {paper.get('url', '')}")
+                    print(f"   Source: {paper.get('source', 'Unknown')}")
+
+                    findings = paper.get("key_findings", [])
+                    print("   Key findings:")
+                    if findings:
+                        for finding in findings:
+                            print(f"   - {finding}")
+                    else:
+                        print("   No key findings extracted.")
+
+                    print(f"   Abstract: {paper.get('abstract', '')}")
+
+                report = self.findings_analyzer.create_research_summary(
+                    research_question,
+                    analyzed,
                 )
 
-                authors = paper.get("authors", [])
-                if isinstance(authors, list):
-                    authors_text = ", ".join(
-                        str(author) for author in authors
+                literature_review = {
+                    "role": review["role"],
+                    "research_question": review["research_question"],
+                    "paper_count": review["paper_count"],
+                    "evidence": review["evidence"],
+                }
+                return {**state, "review": review, "analyzed": analyzed, "report": report, "literature_review": literature_review}
+
+            def hypothesis_stage(state):
+                literature_review = state["literature_review"]
+                hypothesis_result = self.hypothesis_generator.generate(
+                    research_question,
+                    literature_review,
+                )
+
+                print("\n=== Hypothesis Generator ===")
+                hypotheses = hypothesis_result["hypotheses"]
+                print(f"Candidate hypotheses generated: {len(hypotheses)}")
+
+                for index, item in enumerate(hypotheses, start=1):
+                    print(f"{index}. {item['hypothesis']}")
+                    print(
+                        "   Supporting paper: "
+                        f"{item['supporting_title']}"
+                    )
+                    print(
+                        "   Validation status: "
+                        f"{item['validation_status']}"
+                    )
+                return {**state, "hypothesis_result": hypothesis_result, "hypotheses": hypotheses}
+
+            def execution_stage(state):
+                literature_review = state["literature_review"]
+                hypotheses = state["hypotheses"]
+                # Build a reproducible baseline from the current research context.
+                experiment_specification = self.experiment_builder.build(
+                    research_question,
+                    hypotheses=hypotheses,
+                    evidence=literature_review.get("evidence", []),
+                    dataset=dataset,
+                )
+                experiment_code = experiment_specification["code"]
+
+                if self.feedback_loop is not None:
+                    execution_status = self.feedback_loop.run(
+                        experiment_code,
+                        timeout_seconds=30,
+                        max_attempts=3,
                     )
                 else:
-                    authors_text = str(authors or "")
+                    execution_status = self.code_executor.execute(
+                        experiment_code,
+                        timeout_seconds=30,
+                    )
+                return {**state, "experiment_specification": experiment_specification, "experiment_code": experiment_code, "execution_status": execution_status}
 
-                print(f"   Authors: {authors_text}")
-                print(f"   Published: {paper.get('published', '')}")
-                print(f"   URL: {paper.get('url', '')}")
-                print(f"   Source: {paper.get('source', 'Unknown')}")
+            def review_with_checkpoint(state):
+                if recovery is None:
+                    return review_stage(state)
+                # The retrieval and authoritative verification above always run.
+                output = recovery.stage("literature_review", review_papers,
+                                        lambda: review_stage(state))
+                recovery.remember_context(output["literature_review"])
+                return output
 
-                findings = paper.get("key_findings", [])
-                print("   Key findings:")
-                if findings:
-                    for finding in findings:
-                        print(f"   - {finding}")
-                else:
-                    print("   No key findings extracted.")
+            def hypothesis_with_checkpoint(state):
+                if recovery is None:
+                    return hypothesis_stage(state)
+                return recovery.stage("hypothesis_generation", state,
+                                      lambda: hypothesis_stage(state))
 
-                print(f"   Abstract: {paper.get('abstract', '')}")
+            def execution_with_checkpoint(state):
+                if recovery is None:
+                    return execution_stage(state)
+                return recovery.stage("code_execution", state,
+                                      lambda: execution_stage(state),
+                                      completed=lambda out: out["execution_status"].get("status") == "success")
 
-            report = self.findings_analyzer.create_research_summary(
-                research_question,
-                analyzed,
+            workflow = (
+                RunnableLambda(review_with_checkpoint, name="Literature Reviewer")
+                | RunnableLambda(hypothesis_with_checkpoint, name="Hypothesis Generator")
+                | RunnableLambda(execution_with_checkpoint, name="Code Executor")
             )
 
-            literature_review = {
-                "role": review["role"],
-                "research_question": review["research_question"],
-                "paper_count": review["paper_count"],
-                "evidence": review["evidence"],
-            }
+            print("\nOrchestration: LangChain LCEL")
+            state = workflow.invoke({})
 
-            hypothesis_result = self.hypothesis_generator.generate(
-                research_question,
-                literature_review,
+            review = state["review"]
+            analyzed = state["analyzed"]
+            report = state["report"]
+            literature_review = state["literature_review"]
+            hypothesis_result = state["hypothesis_result"]
+            hypotheses = state["hypotheses"]
+            experiment_specification = state["experiment_specification"]
+            experiment_code = state["experiment_code"]
+            execution_status = state["execution_status"]
+
+            import os
+            from src.agent.experiment_router import (
+                ScientificExperimentRouter
             )
 
-            print("\n=== Hypothesis Generator ===")
-            hypotheses = hypothesis_result["hypotheses"]
-            print(f"Candidate hypotheses generated: {len(hypotheses)}")
-
-            for index, item in enumerate(hypotheses, start=1):
-                print(f"{index}. {item['hypothesis']}")
-                print(
-                    "   Supporting paper: "
-                    f"{item['supporting_title']}"
-                )
-                print(
-                    "   Validation status: "
-                    f"{item['validation_status']}"
+            def route_experiment():
+                return ScientificExperimentRouter().run(
+                    question=research_question,
+                    hypotheses=hypotheses,
+                    evidence=literature_review.get("evidence", []),
+                    sandbox=self.code_executor.sandbox,
+                    enabled=os.getenv("ASD_AUTO_EXPERIMENTS", "0") == "1"
                 )
 
-            # Build a reproducible baseline from the current research context.
-            experiment_specification = self.experiment_builder.build(
-                research_question,
-                hypotheses=hypotheses,
-                evidence=literature_review.get("evidence", []),
-                dataset=dataset,
-            )
-            experiment_code = experiment_specification["code"]
-
-            if self.feedback_loop is not None:
-                execution_status = self.feedback_loop.run(
-                    experiment_code,
-                    timeout_seconds=10,
-                    max_attempts=3,
-                )
+            if recovery is None:
+                hypothesis_experiment = route_experiment()
             else:
-                execution_status = self.code_executor.execute(
-                    experiment_code,
-                    timeout_seconds=10,
-                )
+                hypothesis_experiment = recovery.stage(
+                    "autonomous_experiment", {"hypotheses": hypotheses, "evidence": literature_review.get("evidence", [])},
+                    route_experiment, completed=lambda out: out.get("status") == "completed")
+
+            print("\n=== Scientific Experiment Router ===")
+            print("Status:", hypothesis_experiment["status"])
+
 
             print("\n=== Statistical Critic ===")
             print(f"Statistical evaluation status: {statistical_critic_result['status']}")
@@ -683,6 +796,7 @@ class ScientificDiscoveryAgent:
                 "research_summary": report,
                 "hypothesis_generation": hypothesis_result,
                 "experiment_specification": experiment_specification,
+                "hypothesis_experiment": hypothesis_experiment,
                 "code_execution": execution_status,
                 "holdout_evaluation": holdout_evaluation,
                 "statistical_critic": statistical_critic_result,
@@ -690,6 +804,8 @@ class ScientificDiscoveryAgent:
                 "evidence_retrieval": evidence_retrieval,
             }
 
+            outcome = workflow_outcome(execution_status, hypothesis_experiment)
+            export_data["workflow_status"] = outcome
             export_data["execution_metrics"] = self._build_execution_metrics(workflow_started_at)
             try:
                 output_path = self.result_exporter.export_json(export_data)
@@ -699,14 +815,19 @@ class ScientificDiscoveryAgent:
                 )
             except (OSError, TypeError, ValueError) as error:
                 print(f"Research result export failed: {error}")
+                return False
 
         except (
             requests.RequestException,
             RuntimeError,
             ValueError,
         ) as error:
-            print(f"Literature search unavailable: {error}")
+            print(f"Research workflow interrupted: {error}")
+            return False
 
+        if outcome != "completed":
+            print("\nResearch workflow incomplete; inspect the execution report.")
+            return False
         print("\nResearch workflow completed.")
         return True
 

@@ -1,0 +1,22 @@
+{
+  "score": 3,
+  "maximum_score": 12,
+  "percentage": 25.0,
+  "benchmark": {
+    "support_dois": [
+      "10.1039/D3RA07322J"
+    ],
+    "holdout_dois": [
+      "10.1039/D5MD00757G",
+      "10.1177/10732748251347902"
+    ],
+    "initial_score_percent": 25.0,
+    "limitations": [
+      "Small exploratory benchmark",
+      "Gemini-based grading",
+      "Clinical and molecular domain mismatch",
+      "Experiment execution timed out during initial evaluation",
+      "Human authorship was not independently verified"
+    ]
+  }
+}

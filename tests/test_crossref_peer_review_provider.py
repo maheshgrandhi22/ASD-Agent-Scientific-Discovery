@@ -1,5 +1,7 @@
 import unittest
-from unittest.mock import Mock
+
+import requests
+from unittest.mock import Mock, patch
 
 from src.agent.crossref_peer_review_provider import CrossrefPeerReviewProvider
 
@@ -75,7 +77,7 @@ class TestCrossrefPeerReviewProvider(unittest.TestCase):
             result["publication_venue"], "Journal of Verified Science"
         )
         self.assertEqual(
-            result["evidence_url"], "https://doi.org/10.1234/review.editor"
+            result["evidence_url"], "https://doi.org/10.1234/review.referee"
         )
         self.assertEqual(self.session.get.call_count, 2)
 
@@ -93,6 +95,21 @@ class TestCrossrefPeerReviewProvider(unittest.TestCase):
         self.assertEqual(
             result["publication_title"], "A verified research paper"
         )
+
+    def test_accepts_straight_and_curly_quote_equivalence(self):
+        self.paper["title"] = (
+            "Conformational Restriction: An Effective Tactic in "
+            "'Follow-On'-Based Drug Discovery"
+        )
+        self.article["title"] = [
+            "Conformational Restriction: An Effective Tactic in "
+            "‘Follow-On’-Based Drug Discovery"
+        ]
+
+        result = self.provider.verify_publication(self.paper)
+
+        self.assertTrue(result["peer_reviewed"])
+        self.assertEqual(self.session.get.call_count, 2)
 
     def test_preserves_meaningful_title_symbols(self):
         self.article["title"] = ["A verified research paper+"]
@@ -113,16 +130,79 @@ class TestCrossrefPeerReviewProvider(unittest.TestCase):
         )
         self.assertEqual(self.session.get.call_count, 1)
 
-    def test_requires_both_referee_and_accepting_editor_records(self):
+    def test_accepts_referee_report_without_editor_report(self):
         self.session.get.side_effect = [
             FakeResponse(crossref_message(self.article)),
             FakeResponse(crossref_message({"items": [self.referee_report]})),
         ]
+
         result = self.provider.verify_publication(self.paper)
+
+        self.assertTrue(result["peer_reviewed"])
+        self.assertEqual(
+            result["evidence_url"], "https://doi.org/10.1234/review.referee"
+        )
+
+    def test_review_without_explicit_referee_type_is_rejected(self):
+        unclassified_review = {
+            "DOI": "10.1234/review.unclassified",
+            "relation": {
+                "isReviewOf": [
+                    {"id-type": "doi", "id": "10.1234/example"}
+                ]
+            },
+            "review": {
+                "stage": "pre-publication",
+                "recommendation": "accept",
+            },
+        }
+        self.session.get.side_effect = [
+            FakeResponse(crossref_message(self.article)),
+            FakeResponse(crossref_message({"items": [unclassified_review]})), FakeResponse(crossref_message({"items": [unclassified_review]})),
+        ]
+
+        result = self.provider.verify_publication(self.paper)
+
         self.assertFalse(result["peer_reviewed"])
         self.assertEqual(
             result["reason"],
             "crossref_prepublication_review_evidence_incomplete",
+        )
+
+    def test_referee_report_requires_its_own_doi(self):
+        referee_without_doi = {
+            "relation": self.referee_report["relation"],
+            "review": self.referee_report["review"],
+        }
+        self.session.get.side_effect = [
+            FakeResponse(crossref_message(self.article)),
+            FakeResponse(crossref_message({"items": [referee_without_doi]})), FakeResponse(crossref_message({"items": [referee_without_doi]})),
+        ]
+
+        result = self.provider.verify_publication(self.paper)
+
+        self.assertFalse(result["peer_reviewed"])
+        self.assertEqual(
+            result["reason"], "crossref_referee_record_missing_doi"
+        )
+
+    def test_skips_referee_record_without_doi_when_later_record_has_one(self):
+        referee_without_doi = {
+            "relation": self.referee_report["relation"],
+            "review": self.referee_report["review"],
+        }
+        self.session.get.side_effect = [
+            FakeResponse(crossref_message(self.article)),
+            FakeResponse(crossref_message({
+                "items": [referee_without_doi, self.referee_report]
+            })),
+        ]
+
+        result = self.provider.verify_publication(self.paper)
+
+        self.assertTrue(result["peer_reviewed"])
+        self.assertEqual(
+            result["evidence_url"], "https://doi.org/10.1234/review.referee"
         )
 
     def test_postpublication_reviews_do_not_qualify(self):
@@ -131,6 +211,8 @@ class TestCrossrefPeerReviewProvider(unittest.TestCase):
         self.session.get.side_effect = [
             FakeResponse(crossref_message(self.article)),
             FakeResponse(crossref_message({
+                "items": [self.referee_report, self.editor_report]
+            })), FakeResponse(crossref_message({
                 "items": [self.referee_report, self.editor_report]
             })),
         ]
@@ -144,6 +226,8 @@ class TestCrossrefPeerReviewProvider(unittest.TestCase):
             FakeResponse(crossref_message(self.article)),
             FakeResponse(crossref_message({
                 "items": [self.referee_report, self.editor_report]
+            })), FakeResponse(crossref_message({
+                "items": [self.referee_report, self.editor_report]
             })),
         ]
         result = self.provider.verify_publication(self.paper)
@@ -156,6 +240,46 @@ class TestCrossrefPeerReviewProvider(unittest.TestCase):
         self.session.get.return_value = response
         with self.assertRaises(TimeoutError):
             self.provider.verify_publication(self.paper)
+
+    def test_retries_temporary_timeout_and_then_succeeds(self):
+        self.session.get.side_effect = [
+            requests.exceptions.ReadTimeout("temporary timeout"),
+            FakeResponse(crossref_message(self.article)),
+            FakeResponse(crossref_message({
+                "items": [self.referee_report, self.editor_report]
+            })),
+        ]
+
+        with patch("src.agent.crossref_peer_review_provider.time.sleep"):
+            result = self.provider.verify_publication(self.paper)
+
+        self.assertTrue(result["peer_reviewed"])
+        self.assertEqual(self.session.get.call_count, 3)
+
+    def test_stops_after_three_temporary_timeouts(self):
+        self.session.get.side_effect = requests.exceptions.ReadTimeout(
+            "Crossref is unavailable"
+        )
+
+        with patch("src.agent.crossref_peer_review_provider.time.sleep"):
+            with self.assertRaises(requests.exceptions.ReadTimeout):
+                self.provider.verify_publication(self.paper)
+
+        self.assertEqual(self.session.get.call_count, 3)
+
+    def test_does_not_retry_permanent_http_error(self):
+        response = Mock()
+        response.status_code = 404
+        error = requests.exceptions.HTTPError("not found", response=response)
+        self.session.get.side_effect = None
+        self.session.get.return_value = response
+        response.raise_for_status.side_effect = error
+
+        with patch("src.agent.crossref_peer_review_provider.time.sleep"):
+            with self.assertRaises(requests.exceptions.HTTPError):
+                self.provider.verify_publication(self.paper)
+
+        self.assertEqual(self.session.get.call_count, 1)
 
     def test_timeout_is_bounded(self):
         with self.assertRaises(ValueError):

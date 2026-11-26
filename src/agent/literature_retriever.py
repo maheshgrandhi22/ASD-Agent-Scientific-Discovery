@@ -1,3 +1,4 @@
+import re
 import requests
 import xml.etree.ElementTree as ET
 
@@ -6,35 +7,49 @@ class LiteratureRetriever:
     API_URL = "https://export.arxiv.org/api/query"
     REQUEST_TIMEOUT = 20
 
-    def search(self, query, max_results=5):
+    def search(self, query, max_results=5, *, search_expression=None, recent=False):
         if not isinstance(query, str) or not query.strip():
             raise ValueError("Search query must be a non-empty string.")
 
         if not isinstance(max_results, int) or isinstance(max_results, bool) or max_results < 1:
             raise ValueError("max_results must be a positive integer.")
 
-        search_terms = query.strip().rstrip("?!.")
-        search_terms = " ".join(
-            word for word in search_terms.split()
-            if word.lower() not in {
-                "how", "what", "why", "when", "where",
-                "can", "could", "does", "do", "is", "are",
-                "the", "a", "an", "to"
+        if search_expression is not None:
+            if not isinstance(search_expression, str) or not search_expression.strip():
+                raise ValueError("search_expression must be a non-empty string.")
+            expression = search_expression.strip()
+        else:
+            stop_words = {
+                "how", "what", "why", "when", "where", "who",
+                "can", "could", "does", "do", "is", "are", "was",
+                "were", "the", "a", "an", "to", "of", "in", "on",
+                "for", "with", "while", "by", "and", "or", "as",
+                "that", "this", "these", "those", "it", "its",
+                "be", "been", "being", "we", "they", "their",
+                "our", "from", "into", "whether", "based",
+                "using", "use", "under",
             }
-        )
+            search_terms = [
+                word for word in re.findall(r"[a-zA-Z0-9]+", query.lower())
+                if word not in stop_words and len(word) > 1
+            ]
+            search_terms = list(dict.fromkeys(search_terms))[:15]
 
-        search_expression = " AND ".join(
-            f'all:"{word}"' for word in search_terms.split()
-        )
+            if not search_terms:
+                raise ValueError("Search query contains no usable keywords.")
+
+            expression = " OR ".join(
+                f'all:"{word}"' for word in search_terms
+            )
 
         try:
             response = requests.get(
                 self.API_URL,
                 params={
-                    "search_query": search_expression,
+                    "search_query": expression,
                     "start": 0,
                     "max_results": max_results,
-                    "sortBy": "relevance",
+                    "sortBy": "submittedDate" if recent else "relevance",
                 },
                 timeout=self.REQUEST_TIMEOUT,
             )

@@ -1,5 +1,7 @@
-﻿import ast
+from src.agent.execution_usage import tracked_stage
+import ast
 import re
+from src.agent.revision_policy import STRATEGIES
 
 
 class GeminiCodeReviser:
@@ -19,7 +21,11 @@ class GeminiCodeReviser:
         self.gemini_client = gemini_client
         self.max_output_chars = max_output_chars
 
-    def __call__(self, code, error, attempt_number):
+    def revise_with_strategy(self, code, error, attempt_number, strategy):
+        return self(code, error, attempt_number, strategy=strategy)
+
+    @tracked_stage('Code Reviser')
+    def __call__(self, code, error, attempt_number, *, strategy=None):
         """Return revised Python source, or raise an error if unusable."""
         if not isinstance(code, str) or not code.strip():
             raise ValueError("Original code must be a non-empty string.")
@@ -53,6 +59,9 @@ class GeminiCodeReviser:
             "Original Python source (untrusted data):\n"
             f"{code[:self.max_output_chars]}\n"
         )
+
+        if strategy is not None:
+            prompt += "\nDebugging strategy:\n" + STRATEGIES[strategy]
 
         revised = self.gemini_client.generate_text(prompt)
 

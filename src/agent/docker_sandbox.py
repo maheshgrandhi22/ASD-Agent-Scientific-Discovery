@@ -1,6 +1,8 @@
 """Docker-backed execution adapter with bounded output capture."""
 
+import re
 import subprocess
+import time
 import threading
 import uuid
 
@@ -63,7 +65,11 @@ class DockerSandbox:
 
         try:
             self._run_docker_check(["info"])
-            self._run_docker_check(["image", "inspect", self.image])
+            image_id = self._run_docker_check([
+                "image", "inspect", "--format", "{{.Id}}", self.image
+            ]).stdout.strip()
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+                raise RuntimeError("Docker returned an invalid image ID.")
         except RuntimeError as error:
             return {"status": "blocked", "output": "", "error": str(error)}
 
@@ -79,11 +85,13 @@ class DockerSandbox:
             "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges",
             "--memory", "128m",
+            "--memory-swap", "128m",
+            "--log-driver", "none",
             "--cpus", "0.5",
             "--pids-limit", "64",
             "--user", "65534:65534",
-            "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
-            self.image,
+            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
+            image_id,
             "python", "-I", "-S", "-",
         ]
 
@@ -91,80 +99,91 @@ class DockerSandbox:
         stderr_buffer = bytearray()
         process = None
         readers = []
+        writer = None
+        input_errors = []
+        deadline = time.monotonic() + timeout_seconds
+
+        def write_input():
+            try:
+                with process.stdin:
+                    process.stdin.write(code.encode("utf-8"))
+            except BrokenPipeError:
+                pass
+            except (OSError, ValueError, UnicodeError) as error:
+                input_errors.append(str(error))
+
+        def cleanup():
+            errors = []
+            if process is not None:
+                try:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    errors.append("Docker client cleanup: " + str(error))
+            try:
+                result = subprocess.run(
+                    ["docker", "rm", "-f", container_name],
+                    capture_output=True, text=True, timeout=5, check=False,
+                )
+                if result.returncode != 0 and "no such container" not in (
+                    result.stderr or ""
+                ).lower():
+                    errors.append((result.stderr or "Removal failed").strip())
+            except (OSError, subprocess.TimeoutExpired) as error:
+                errors.append(str(error))
+            return "; ".join(errors)
+
+        def join_threads():
+            for thread in ([writer] if writer else []) + readers:
+                thread.join(timeout=1)
+            return any(t.is_alive() for t in ([writer] if writer else []) + readers)
 
         try:
             process = subprocess.Popen(
-                command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
+                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
-
             readers = [
-                threading.Thread(
-                    target=_drain_output,
-                    args=(process.stdout, stdout_buffer, 16000),
-                    daemon=True,
-                ),
-                threading.Thread(
-                    target=_drain_output,
-                    args=(process.stderr, stderr_buffer, 4000),
-                    daemon=True,
-                ),
+                threading.Thread(target=_drain_output,
+                    args=(process.stdout, stdout_buffer, 16000), daemon=True),
+                threading.Thread(target=_drain_output,
+                    args=(process.stderr, stderr_buffer, 4000), daemon=True),
             ]
-
             for reader in readers:
                 reader.start()
-
-            try:
-                process.stdin.write(code.encode("utf-8"))
-                process.stdin.close()
-            except BrokenPipeError:
-                # The child may have exited before consuming all input.
-                try:
-                    process.stdin.close()
-                except OSError:
-                    pass
-
-            try:
-                process.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-
-                try:
-                    subprocess.run(
-                        ["docker", "kill", container_name],
-                        capture_output=True,
-                        text=True,
-                        timeout=3,
-                        check=False,
-                    )
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-
-                for reader in readers:
-                    reader.join(timeout=2)
-
-                return {
-                    "status": "timeout",
-                    "output": stdout_buffer.decode("utf-8", errors="replace"),
-                    "error": f"Experiment exceeded {timeout_seconds} seconds.",
-                }
-
-            for reader in readers:
-                reader.join(timeout=2)
-
+            writer = threading.Thread(target=write_input, daemon=True)
+            writer.start()
+            process.wait(timeout=max(0, deadline - time.monotonic()))
+            if join_threads():
+                raise OSError("Docker I/O did not finish after process exit.")
+            if input_errors:
+                raise OSError("Docker input failed: " + input_errors[0])
+        except subprocess.TimeoutExpired:
+            warning = cleanup()
+            join_threads()
+            return {
+                "status": "timeout",
+                "output": stdout_buffer.decode("utf-8", errors="replace"),
+                "error": f"Experiment exceeded {timeout_seconds} seconds."
+                    + (" Cleanup unconfirmed: " + warning if warning else ""),
+            }
         except (OSError, ValueError) as error:
-            if process is not None and process.poll() is None:
-                process.kill()
-                process.wait()
-
+            warning = cleanup() if process is not None else ""
+            join_threads()
             return {
                 "status": "blocked",
                 "output": stdout_buffer.decode("utf-8", errors="replace"),
-                "error": f"Docker could not be started: {error}",
+                "error": f"Docker execution failed: {error}"
+                    + (" Cleanup unconfirmed: " + warning if warning else ""),
             }
+        except BaseException:
+            if process is not None:
+                warning = cleanup()
+                if warning:
+                    print("Docker cleanup unconfirmed:", warning)
+                join_threads()
+            raise
 
         return_code = process.returncode
         return {

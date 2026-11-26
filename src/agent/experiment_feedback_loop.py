@@ -1,4 +1,7 @@
-﻿"""Bounded, sandbox-only experiment execution and revision loop."""
+"""Bounded, sandbox-only experiment execution and revision loop."""
+
+
+from src.agent.revision_policy import RevisionPolicy
 
 
 class ExperimentFeedbackLoop:
@@ -17,6 +20,11 @@ class ExperimentFeedbackLoop:
 
         self.executor = executor
         self.reviser = reviser
+        self.policy = (
+            RevisionPolicy()
+            if callable(getattr(type(reviser), "revise_with_strategy", None))
+            else None
+        )
 
     def run(self, code, timeout_seconds=10, max_attempts=3):
         """Run code with bounded retries and a recorded attempt history."""
@@ -41,6 +49,7 @@ class ExperimentFeedbackLoop:
 
         current_code = code
         history = []
+        pending_learning = None
 
         for attempt_number in range(1, max_attempts + 1):
             try:
@@ -69,6 +78,28 @@ class ExperimentFeedbackLoop:
             })
 
             status = result.get("status", "error")
+
+            if pending_learning is not None:
+                state, action = pending_learning
+                reward = None
+
+                if status in self.SUCCESS_STATUSES:
+                    reward = 1
+                elif status in {"error", "timeout"}:
+                    reward = -1
+
+                if reward is not None:
+                    learned = self.policy.update(state, action, reward)
+
+                    history[-1]["reinforcement_learning"] = {
+                        "state": state,
+                        "action": action,
+                        "reward": reward,
+                        "learned_value": learned["value"],
+                        "observations": learned["count"],
+                    }
+
+                pending_learning = None
 
             if status in self.SUCCESS_STATUSES:
                 return {
@@ -104,11 +135,24 @@ class ExperimentFeedbackLoop:
                 }
 
             try:
-                revised_code = self.reviser(
-                    current_code,
-                    result.get("error", ""),
-                    attempt_number,
-                )
+                if self.policy is not None:
+                    state = self.policy.state(result.get("error", ""))
+                    action = self.policy.choose(state)
+
+                    revised_code = self.reviser.revise_with_strategy(
+                        current_code,
+                        result.get("error", ""),
+                        attempt_number,
+                        action,
+                    )
+
+                    pending_learning = (state, action)
+                else:
+                    revised_code = self.reviser(
+                        current_code,
+                        result.get("error", ""),
+                        attempt_number,
+                    )
             except Exception as error:
                 return {
                     "status": "revision_failed",

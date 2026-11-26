@@ -57,6 +57,15 @@ class TestScientificDiscoveryAgent(unittest.TestCase):
             provider=TestPublicationProvider(),
             provider_name="Unit-test publication registry",
         )
+        # Unit tests of orchestration use an explicit successful executor.
+        # Tests of blocked execution may still supply sandbox=None.
+        if "sandbox" not in kwargs:
+            sandbox = Mock()
+            sandbox.execute.return_value = {
+                "status": "success", "output": "experiment completed",
+                "error": "", "return_code": 0,
+            }
+            kwargs["sandbox"] = sandbox
         return ScientificDiscoveryAgent(
             publication_verifier=verifier,
             **kwargs,
@@ -271,10 +280,10 @@ class TestScientificDiscoveryAgent(unittest.TestCase):
         with redirect_stdout(output):
             result = agent.run(self.question)
 
-        self.assertTrue(result)
+        self.assertFalse(result)
         mock_export.assert_called_once()
         self.assertIn("Research result export failed", output.getvalue())
-        self.assertIn("Research workflow completed.", output.getvalue())
+        self.assertNotIn("Research workflow completed.", output.getvalue())
 
     @patch("src.agent.discovery_agent.ResultExporter.export_json")
     @patch("src.agent.discovery_agent.MultiSourceLiteratureRetriever.search")
@@ -380,9 +389,9 @@ class TestScientificDiscoveryAgent(unittest.TestCase):
         with redirect_stdout(output):
             result = agent.run(self.question)
 
-        self.assertTrue(result)
-        self.assertIn("Literature search unavailable", output.getvalue())
-        self.assertIn("Research workflow completed.", output.getvalue())
+        self.assertFalse(result)
+        self.assertIn("Research workflow interrupted", output.getvalue())
+        self.assertNotIn("Research workflow completed.", output.getvalue())
 
 
     @patch("src.agent.discovery_agent.ResultExporter.export_json")
@@ -419,7 +428,7 @@ class TestScientificDiscoveryAgent(unittest.TestCase):
         )
         sandbox.execute.assert_called_once_with(
             expected_code,
-            timeout_seconds=10,
+            timeout_seconds=30,
         )
         self.assertEqual(
             exported_data["code_execution"]["status"], "success"
@@ -636,6 +645,105 @@ class TestScientificDiscoveryAgent(unittest.TestCase):
             "PDF ingestion failed",
             output.getvalue(),
         )
+
+    @patch("src.agent.discovery_agent.ResultExporter.export_json")
+    @patch("src.agent.discovery_agent.MultiSourceLiteratureRetriever.search")
+    @patch("src.agent.discovery_agent.ResearchPlanner.create_plan")
+    def test_injected_vector_store_results_are_reverified(
+        self, mock_plan, mock_search, mock_export
+    ):
+        mock_plan.return_value = self.plan
+        mock_search.return_value = [self.paper]
+        mock_export.return_value = "research_results.json"
+
+        # This record has internally consistent metadata, but the
+        # configured provider will reject its fabricated DOI.
+        fabricated_candidate = {
+            **self.verified_paper,
+            "title": "Fabricated Research Article",
+            "doi": "10.9999/fabricated.article",
+            "verified_identifier": "10.9999/fabricated.article",
+            "verified_publication_title": "Fabricated Research Article",
+        }
+
+        mock_store = Mock()
+        mock_store.add_papers.return_value = 1
+        mock_store.search.return_value = [fabricated_candidate]
+
+        agent = self.create_agent(vector_store=mock_store)
+
+        provider = agent.publication_verifier.provider
+        original_verify = provider.verify_publication
+        provider_calls = []
+
+        def strict_verify(paper):
+            provider_calls.append(paper.get("doi"))
+            if paper.get("doi") != self.paper["doi"]:
+                return {
+                    "peer_reviewed": False,
+                    "reason": "publication_not_found",
+                }
+            return original_verify(paper)
+
+        provider.verify_publication = strict_verify
+
+        with redirect_stdout(io.StringIO()):
+            result = agent.run(self.question)
+
+        self.assertTrue(result)
+
+        exported = mock_export.call_args.args[0]
+
+        self.assertIn(
+            "10.9999/fabricated.article",
+            provider_calls,
+        )
+        self.assertEqual(
+            exported["evidence_retrieval"]["status"],
+            "fallback_empty_vector_search",
+        )
+        self.assertEqual(exported["retrieved_evidence"], [])
+        self.assertEqual(
+            exported["literature_review"]["paper_count"],
+            1,
+        )
+
+
+    @patch("src.agent.discovery_agent.ResultExporter.export_json")
+    @patch("src.agent.discovery_agent.MultiSourceLiteratureRetriever.search")
+    def test_missing_sandbox_reports_incomplete(self, mock_search, mock_export):
+        mock_search.return_value = [self.paper]
+        store = Mock()
+        store.add_papers.return_value = 1
+        store.search.return_value = [self.verified_paper]
+        agent = self.create_agent(vector_store=store, sandbox=None)
+        with redirect_stdout(io.StringIO()):
+            result = agent.run(self.question)
+        self.assertFalse(result)
+        exported = mock_export.call_args.args[0]
+        self.assertEqual(exported["workflow_status"], "incomplete")
+        self.assertNotEqual(exported["code_execution"]["status"], "success")
+
+    @patch("src.agent.discovery_agent.ResultExporter.export_json")
+    @patch("src.agent.discovery_agent.MultiSourceLiteratureRetriever.search")
+    def test_duplicate_vector_records_are_reviewed_once(self, mock_search, mock_export):
+        mock_search.return_value = [self.paper]
+        store = Mock()
+        store.add_papers.return_value = 1
+        store.search.return_value = [self.verified_paper, {
+            **self.verified_paper, "id": "different-source-id",
+            "url": "https://doi.org/10.1234/ai.drug.discovery",
+            "source": "Crossref",
+        }]
+        agent = self.create_agent(vector_store=store)
+        with redirect_stdout(io.StringIO()):
+            result = agent.run(self.question)
+        self.assertTrue(result)
+        exported = mock_export.call_args.args[0]
+        self.assertEqual(len(exported["analyzed_papers"]), 1)
+        self.assertEqual(len(exported["retrieved_evidence"]), 1)
+        self.assertEqual(exported["publication_verification"]["unique_verified_review_count"], 1)
+
 
 class TestGeminiDependencyInjection(unittest.TestCase):
     def test_gemini_client_is_injected_into_hypothesis_generator(self):

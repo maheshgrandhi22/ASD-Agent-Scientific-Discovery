@@ -1,0 +1,101 @@
+{
+  "research_question": "What is molecule toxicity prediction?",
+  "configured_vector_backend": "milvus",
+  "evidence_provenance": {
+    "experimental_metrics": "data\\toxicity_auto_experiment_results.json",
+    "workflow_metadata": "Recovered from successful terminal output recorded before regression testing"
+  },
+  "evidence_retrieval": {
+    "method": "vector_store",
+    "status": "success",
+    "fallback_used": false,
+    "fallback_reason": null,
+    "papers_retrieved": 3
+  },
+  "automatic_experiment": {
+    "status": "completed",
+    "selected_experiment": "Tox21 SR-p53 classification",
+    "selection_method": "verified_evidence_rule",
+    "literature_hypothesis": "A stacked machine learning model approach provides an effective in silico method for predicting the toxicity of small molecules.",
+    "tested_hypothesis": "Molecular descriptors improve SR-p53 activity prediction over a constant probability baseline.",
+    "results": {
+      "status": "completed",
+      "dataset": "Tox21",
+      "dataset_sha256": "45d09792492ce049039dd24aa27b07fc79ce20c573187d4d90bcd178c0c0d360",
+      "endpoint": "SR-p53 assay activity",
+      "supporting_publication": "https://doi.org/10.1039/D3RA07322J",
+      "hypothesis": "Molecular descriptors improve SR-p53 activity prediction over a constant probability baseline.",
+      "model": "Logistic regression",
+      "split": "Scaffold group holdout",
+      "scaffold_overlap": 0,
+      "holdout_labels_sent_to_docker": false,
+      "feature_names": [
+        "MolecularWeight",
+        "LogP",
+        "TPSA",
+        "HydrogenBondDonors",
+        "HydrogenBondAcceptors",
+        "RotatableBonds",
+        "RingCount",
+        "FractionCSP3"
+      ],
+      "rdkit_version": "2026.09.2",
+      "training_samples": 5951,
+      "holdout_samples": 708,
+      "baseline_auroc": 0.5,
+      "model_auroc": 0.6881172839506172,
+      "baseline_average_precision": 0.0847457627118644,
+      "model_average_precision": 0.14371933151212338,
+      "auroc_95_percent_bootstrap_ci": [
+        0.5919623742449224,
+        0.7818288048746111
+      ],
+      "bootstrap_valid_replicates": 300,
+      "training_details": {
+        "training_performed": true,
+        "training_samples": 5951,
+        "holdout_samples": 708,
+        "epochs": 150,
+        "baseline_probability": 0.06032599563098639,
+        "weights": [
+          0.21533624218973635,
+          0.21689041842378887,
+          0.04528364140447243,
+          0.05909805416167451,
+          0.14315790771385134,
+          -0.135758674813101,
+          0.12015263875336721,
+          -0.2615185014013557
+        ],
+        "bias": -2.7901406326492797,
+        "feature_means": [
+          257.153112082003,
+          2.202708855654512,
+          56.66496555200807,
+          1.154931944211057,
+          3.2878507813812803,
+          4.112418080994791,
+          1.6262812972609646,
+          0.46460087380272225
+        ],
+        "feature_scales": [
+          158.14980449585875,
+          2.1908160800984406,
+          56.351891654625064,
+          1.8362265389768364,
+          3.0202339994514373,
+          4.388268076026905,
+          4.212528417168553,
+          0.3345543026136726
+        ]
+      },
+      "limitations": [
+        "Single assay endpoint and scaffold split.",
+        "Exploratory literature-informed experiment.",
+        "Not a replication of MolToxPred.",
+        "Assay activity does not establish human toxicity.",
+        "Not intended for clinical or regulatory use."
+      ]
+    }
+  }
+}

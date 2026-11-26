@@ -153,5 +153,81 @@ class TestLiteratureRetriever(unittest.TestCase):
         self.assertEqual(papers[0]["journal_ref"], "Journal of AI Science")
 
 
+
+    @patch("src.agent.literature_retriever.requests.get")
+    def test_search_query_preserves_meaningful_research_terms(self, mock_get):
+        response = Mock()
+        response.content = b"<feed xmlns='http://www.w3.org/2005/Atom'></feed>"
+        response.raise_for_status.return_value = None
+        mock_get.return_value = response
+
+        question = (
+            "Can machine-learning-based prediction refinement reduce "
+            "experimental prediction errors while maintaining reliable "
+            "performance on independent holdout data?"
+        )
+
+        self.retriever.search(question)
+        expression = mock_get.call_args.kwargs["params"]["search_query"]
+
+        for term in (
+            "machine", "learning", "prediction", "refinement",
+            "reduce", "experimental", "errors", "maintaining",
+            "reliable", "performance", "independent", "holdout", "data"
+        ):
+            with self.subTest(term=term):
+                self.assertIn(f'all:"{term}"', expression)
+
+        self.assertNotIn('all:"can"', expression)
+
+    @patch("src.agent.literature_retriever.requests.get")
+    def test_search_query_is_limited_to_fifteen_unique_terms(self, mock_get):
+        response = Mock()
+        response.content = b"<feed xmlns='http://www.w3.org/2005/Atom'></feed>"
+        response.raise_for_status.return_value = None
+        mock_get.return_value = response
+
+        question = " ".join(f"term{index}" for index in range(1, 17))
+        self.retriever.search(question)
+
+        expression = mock_get.call_args.kwargs["params"]["search_query"]
+
+        self.assertEqual(expression.count('all:"'), 15)
+        self.assertIn('all:"term15"', expression)
+        self.assertNotIn('all:"term16"', expression)
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestArxivExplicitSearchExpression(unittest.TestCase):
+
+    @patch("src.agent.literature_retriever.requests.get")
+    def test_explicit_search_expression_is_passed_unchanged(self, mock_get):
+        response = Mock()
+        response.content = b"<feed xmlns='http://www.w3.org/2005/Atom'></feed>"
+        response.raise_for_status.return_value = None
+        mock_get.return_value = response
+
+        expression = '(all:"prediction" OR all:"forecast") AND all:"bias correction"'
+
+        LiteratureRetriever().search(
+            "scientific prediction",
+            max_results=3,
+            search_expression=expression,
+        )
+
+        self.assertEqual(
+            mock_get.call_args.kwargs["params"]["search_query"],
+            expression,
+        )
+
+    @patch("src.agent.literature_retriever.requests.get")
+    def test_empty_explicit_expression_is_rejected(self, mock_get):
+        with self.assertRaisesRegex(ValueError, "search_expression"):
+            LiteratureRetriever().search(
+                "scientific prediction",
+                search_expression=" ",
+            )
+
+        mock_get.assert_not_called()

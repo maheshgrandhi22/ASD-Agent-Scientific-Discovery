@@ -1,3 +1,4 @@
+import re
 import xml.etree.ElementTree as ET
 
 import requests
@@ -10,7 +11,7 @@ class PubMedRetriever:
     FETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
     REQUEST_TIMEOUT = 20
 
-    def search(self, query, max_results=5):
+    def search(self, query, max_results=5, *, search_expression=None, recent=False):
         if not isinstance(query, str) or not query.strip():
             raise ValueError("Search query must be a non-empty string.")
 
@@ -21,24 +22,42 @@ class PubMedRetriever:
         ):
             raise ValueError("max_results must be a positive integer.")
 
-        search_terms = query.strip().rstrip("?!.")
-        search_terms = " ".join(
-            word for word in search_terms.split()
-            if word.lower() not in {
-                "how", "what", "why", "when", "where",
-                "can", "could", "does", "do", "is", "are",
-                "the", "a", "an", "to"
+        if search_expression is not None:
+            if not isinstance(search_expression, str) or not search_expression.strip():
+                raise ValueError("search_expression must be a non-empty string.")
+            pubmed_query = search_expression.strip()
+        else:
+            stop_words = {
+                "how", "what", "why", "when", "where", "who",
+                "can", "could", "does", "do", "is", "are", "was",
+                "were", "the", "a", "an", "to", "of", "in", "on",
+                "for", "with", "while", "by", "and", "or", "as",
+                "that", "this", "these", "those", "it", "its",
+                "be", "been", "being", "we", "they", "their",
+                "our", "from", "into", "whether", "based",
+                "using", "use", "under",
             }
-        )
+            search_terms = [
+                word for word in re.findall(r"[a-zA-Z0-9]+", query.lower())
+                if word not in stop_words and len(word) > 1
+            ]
+            search_terms = list(dict.fromkeys(search_terms))[:15]
+
+            if not search_terms:
+                raise ValueError("Search query contains no usable keywords.")
+
+            pubmed_query = " OR ".join(
+                f'"{word}"[Title/Abstract]' for word in search_terms
+            )
 
         search_response = requests.get(
             self.SEARCH_URL,
             params={
                 "db": "pubmed",
-                "term": search_terms,
+                "term": pubmed_query,
                 "retmax": max_results,
                 "retmode": "json",
-                "sort": "relevance",
+                "sort": "pub date" if recent else "relevance",
             },
             timeout=self.REQUEST_TIMEOUT,
         )

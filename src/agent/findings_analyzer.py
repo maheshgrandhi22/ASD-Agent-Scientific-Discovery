@@ -1,4 +1,4 @@
-﻿import re
+import re
 from collections import Counter
 
 
@@ -22,22 +22,42 @@ class FindingsAnalyzer:
         }
 
     def _extract_findings(self, abstract, keywords):
-        sentences = re.split(r"(?<=[.!?])\s+", abstract.strip())
-        relevant = []
-
-        for sentence in sentences:
-            sentence_keywords = self._keywords(sentence)
-
-            if sentence.strip() and sentence_keywords.intersection(keywords):
-                relevant.append(sentence.strip())
-
-            if len(relevant) == 3:
-                break
-
-        if not relevant and abstract.strip():
-            relevant.append(abstract.strip().split(".")[0].strip())
-
-        return relevant
+        # Keep verbatim sentences. Rank methods, outcomes and caveats ahead
+        # of introductory motivation, without inventing measurements.
+        sentences = list(dict.fromkeys(s.strip() for s in
+            re.split(r"(?<=[.!?])\s+", abstract.strip()) if s.strip()))
+        if not sentences:
+            return []
+        methods = re.compile(r"\b(train(?:ed|ing)?|classifi\w*|regression|ensemble|"
+            r"descriptor\w*|fingerprint\w*|dataset\w*|cross.validation|"
+            r"random forest|validation|feature selection|assay\w*|"
+            r"experiment\w*|compar\w*|optim\w*|benchmark\w*)\b", re.I)
+        results = re.compile(r"\b(auroc|auc|accuracy|precision|recall|rmse|mae|"
+            r"outperform\w*|achiev\w*|significan\w*|confidence interval|"
+            r"sensitivity|specificity|result\w*|f1)\b", re.I)
+        limitations = re.compile(r"\b(limitations?|uncertain\w*|bias|confound\w*|"
+            r"not generaliz\w*|external validation|independent validation)\b", re.I)
+        def rank(s):
+            overlap = len(self._keywords(s) & keywords)
+            return (2 * overlap + 2 * min(3, len(set(methods.findall(s.lower()))))
+                    + 3 * min(3, len(set(results.findall(s.lower()))))
+                    + 2 * bool(limitations.search(s))
+                    + 2 * bool(re.search(r"\d+(?:\.\d+)?\s*%", s)))
+        relevant = [s for s in sentences if self._keywords(s) & keywords]
+        if not relevant:
+            return sentences[:1]
+        # Once relevance to the question is established, technical sentences
+        # may refer to the same study without repeating the query keywords.
+        pool = [s for s in sentences if s in relevant or methods.search(s)
+                or results.search(s) or limitations.search(s)]
+        ranked = sorted(pool, key=rank, reverse=True)
+        chosen = []
+        for pattern in (results, methods, limitations):
+            match = next((s for s in ranked if s not in chosen and pattern.search(s)), None)
+            if match is not None:
+                chosen.append(match)
+        chosen.extend(s for s in ranked if s not in chosen)
+        return chosen[:3]
 
     def analyze(self, research_question, papers):
         """Score papers and extract findings relevant to the question."""
@@ -108,6 +128,7 @@ class FindingsAnalyzer:
 
         theme_counts = Counter()
         summary_findings = []
+        per_paper = []
 
         for paper in analyzed_papers:
             if not isinstance(paper, dict):
@@ -130,9 +151,13 @@ class FindingsAnalyzer:
             # Count each theme at most once per paper.
             theme_counts.update(paper_keywords)
 
-            for finding in findings:
-                if finding and finding not in summary_findings:
-                    summary_findings.append(finding)
+            per_paper.append([f for f in findings if f.strip()])
+
+        # Round-robin coverage: avoid spending the entire summary on one paper.
+        for i in range(max((len(f) for f in per_paper), default=0)):
+            for findings in per_paper:
+                if i < len(findings) and findings[i] not in summary_findings:
+                    summary_findings.append(findings[i])
 
         common_themes = [
             {"theme": word, "paper_count": count}

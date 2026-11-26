@@ -1,3 +1,14 @@
 ﻿requests>=2.31,<3
 chromadb>=1.0,<2
 scipy>=1.14,<2
+streamlit>=1.66,<2
+PyMuPDF>=1.28,<2
+
+scikit-learn==1.9.1
+
+langchain-core==1.8.5
+
+pymilvus[milvus-lite]==3.0.3
+milvus-lite==3.2.2
+
+rdkit==2026.9.2

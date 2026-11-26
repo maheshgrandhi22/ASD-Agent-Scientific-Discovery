@@ -1,0 +1,40 @@
+{
+  "project": "Autonomous Multimodal Scientific Discovery Agent",
+  "toxicity_dataset": {
+    "name": "Tox21",
+    "download_url": "https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/tox21.csv.gz",
+    "sha256": "45d09792492ce049039dd24aa27b07fc79ce20c573187d4d90bcd178c0c0d360",
+    "endpoint": "SR-p53",
+    "reproduction_command": "python -m scripts.train_toxicity_model"
+  },
+  "paper_benchmark": {
+    "support_dois": [
+      "10.1039/D3RA07322J"
+    ],
+    "holdout_dois": [
+      "10.1039/D5MD00757G",
+      "10.1177/10732748251347902"
+    ],
+    "initial_score_percent": 25.0,
+    "limitations": [
+      "Small exploratory benchmark",
+      "Gemini-based grading",
+      "Clinical and molecular domain mismatch",
+      "Experiment execution timed out during initial evaluation",
+      "Human authorship was not independently verified"
+    ]
+  },
+  "software_testing": {
+    "tests_passed": 285,
+    "subtests_passed": 45,
+    "failures": 0,
+    "deprecation_warnings": 18,
+    "dependency_check": "passed",
+    "test_date": "2026-11-26"
+  },
+  "automatic_experiment": {
+    "status": "completed",
+    "model_auroc": 0.6881172839506172,
+    "reproduced_original_results": true
+  }
+}
